@@ -104,6 +104,24 @@ V(build) = benefit(build) × P_needed(build)
 
 Where `P_needed` cascades through the tree — a build is needed only if all predecessor builds on its path succeed (or fail, for alternate paths). The algorithm runs in O(n) space.
 
+### The Blackjack Intuition
+
+*— Armando Martinez, in layman terms*
+
+The build selection algorithm is the same **expected value (EV)** calculation used in blackjack, poker, and any decision under uncertainty:
+
+```
+EV(action) = payout × P(winning)
+```
+
+Think of each speculation build as a bet. You're spending CI compute (your chips) hoping the result will actually be needed when it finishes (the payout). A build that tests changes 1+2+3 together has a high payout (three changes land at once if it passes), but a lower probability of being needed (all three predecessors must succeed for this path to be the one reality takes).
+
+The system ranks every possible build by EV and picks the top-k — exactly like a card counter sizing bets proportional to their edge. You don't bet big on a hand where the deck is against you; SubmitQueue doesn't spend a CI worker on a speculation path that's unlikely to materialize.
+
+The deeper parallel: just like in blackjack you don't only consider the single best hand but also the **opportunity cost** of your bankroll, SubmitQueue has a fixed worker budget (`maxWorkers`) and must allocate across competing speculation paths. It's closer to Kelly criterion portfolio allocation — sizing each bet to maximize long-term throughput given limited resources.
+
+With 97% model accuracy, the house edge is heavily in SubmitQueue's favor. It's counting cards with near-perfect information about which changes will pass and which will conflict.
+
 ### Conflict Detection
 
 Two changes conflict if they affect overlapping build targets. The current implementation uses file-overlap as an approximation. The paper's approach uses target-hash transitive closure:
