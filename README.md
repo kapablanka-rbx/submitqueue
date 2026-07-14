@@ -32,12 +32,13 @@ SubmitQueue guarantees an always-green mainline by modeling all possible outcome
 
 **Epoch loop (every 30s):**
 1. Load pending changes from store
-2. Rebuild conflict graph (which changes touch overlapping targets)
-3. Update success predictions per change
-4. Rebuild speculation graph with all possible outcome paths
-5. Select top-k builds by expected value, schedule on TeamCity
-6. Abort builds no longer in the optimal set
-7. Commit changes proven safe (all predecessors in conflict group passed)
+2. Evict stale changes that exceed the staleness threshold
+3. Rebuild conflict graph (which changes touch overlapping targets)
+4. Update success predictions per change
+5. Rebuild speculation graph with all possible outcome paths
+6. Select top-k builds by expected value; rebase each PR onto base branch before triggering on TeamCity
+7. Abort builds no longer in the optimal set
+8. Commit changes proven safe (all predecessors in conflict group passed)
 
 ## Components
 
@@ -88,6 +89,7 @@ Environment variables:
 | `SQ_TEAMCITY_URL` | — | TeamCity server URL |
 | `SQ_TEAMCITY_TOKEN` | — | TeamCity API token |
 | `SQ_EPOCH_INTERVAL` | `30s` | Planner epoch tick interval |
+| `SQ_STALENESS_THRESHOLD` | `36h` | Max time a change can remain in queue before eviction (tune based on conflict rate) |
 | `SQ_MAX_WORKERS` | `10` | Max concurrent speculation builds |
 | `SQ_LOG_LEVEL` | `info` | Log level (debug/info/warn/error) |
 | `SQ_SERVER_PORT` | `8080` | HTTP server port |

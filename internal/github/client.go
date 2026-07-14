@@ -11,6 +11,7 @@ import (
 
 type Client interface {
 	MergePR(ctx context.Context, owner, repo string, prNumber int, sha string, method MergeMethod) error
+	UpdateBranch(ctx context.Context, owner, repo string, prNumber int) error
 	SetCommitStatus(ctx context.Context, owner, repo, sha string, status CommitStatus) error
 	ListChangedFiles(ctx context.Context, owner, repo string, prNumber int) ([]string, error)
 	PostComment(ctx context.Context, owner, repo string, prNumber int, body string) error
@@ -47,6 +48,21 @@ func (c *httpClient) MergePR(ctx context.Context, owner, repo string, prNumber i
 
 	if resp.StatusCode != http.StatusOK {
 		return c.responseError("MergePR", resp)
+	}
+	return nil
+}
+
+func (c *httpClient) UpdateBranch(ctx context.Context, owner, repo string, prNumber int) error {
+	url := fmt.Sprintf("%s/repos/%s/%s/pulls/%d/update-branch", c.baseURL, owner, repo, prNumber)
+
+	resp, err := c.doJSON(ctx, http.MethodPut, url, map[string]string{})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusAccepted {
+		return c.responseError("UpdateBranch", resp)
 	}
 	return nil
 }

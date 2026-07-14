@@ -305,6 +305,20 @@ func scanBuildRecord(row scannable) (*BuildRecord, error) {
 	return &rec, nil
 }
 
+func (s *PostgresStore) UpdateChangeRebasedAt(ctx context.Context, id string, rebasedAt time.Time) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE changes SET last_rebased_at = $1, updated_at = NOW() WHERE id = $2`,
+		rebasedAt, id)
+	return err
+}
+
+func (s *PostgresStore) UpdateChangeHeadSHA(ctx context.Context, id string, sha string) error {
+	_, err := s.pool.Exec(ctx,
+		`UPDATE changes SET head_sha = $1, updated_at = NOW() WHERE id = $2`,
+		sha, id)
+	return err
+}
+
 var _ Store = (*PostgresStore)(nil)
 
 func arrayToString(arr []string) string {

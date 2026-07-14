@@ -8,31 +8,33 @@ import (
 )
 
 type Config struct {
-	ServerPort          int
-	EpochInterval       time.Duration
-	MaxWorkers          int
-	DatabaseURL         string
-	RedisURL            string
-	GitHubAppID         int64
+	ServerPort           int
+	EpochInterval        time.Duration
+	MaxWorkers           int
+	StalenessThreshold   time.Duration
+	DatabaseURL          string
+	RedisURL             string
+	GitHubAppID          int64
 	GitHubPrivateKeyPath string
-	GitHubWebhookSecret string
-	TeamCityURL         string
-	TeamCityToken       string
-	SQSURL              string
-	S3Bucket            string
-	LogLevel            string
-	LeaderLockTTL       time.Duration
-	ConflictDepth       int
+	GitHubWebhookSecret  string
+	TeamCityURL          string
+	TeamCityToken        string
+	SQSURL               string
+	S3Bucket             string
+	LogLevel             string
+	LeaderLockTTL        time.Duration
+	ConflictDepth        int
 }
 
 func Load() (*Config, error) {
 	cfg := &Config{
-		ServerPort:    8080,
-		EpochInterval: 30 * time.Second,
-		MaxWorkers:    10,
-		LogLevel:      "info",
-		LeaderLockTTL: 60 * time.Second,
-		ConflictDepth: 2,
+		ServerPort:         8080,
+		EpochInterval:      30 * time.Second,
+		MaxWorkers:         10,
+		StalenessThreshold: 36 * time.Hour,
+		LogLevel:           "info",
+		LeaderLockTTL:      60 * time.Second,
+		ConflictDepth:      2,
 	}
 
 	if v := os.Getenv("SQ_SERVER_PORT"); v != "" {
@@ -65,6 +67,14 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("invalid SQ_LEADER_LOCK_TTL: %w", err)
 		}
 		cfg.LeaderLockTTL = d
+	}
+
+	if v := os.Getenv("SQ_STALENESS_THRESHOLD"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid SQ_STALENESS_THRESHOLD: %w", err)
+		}
+		cfg.StalenessThreshold = d
 	}
 
 	if v := os.Getenv("SQ_CONFLICT_DEPTH"); v != "" {

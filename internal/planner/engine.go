@@ -16,37 +16,44 @@ import (
 )
 
 type PlannerConfig struct {
-	Store            store.Store
-	TeamCity         teamcity.Client
-	GitHub           github.Client
-	Predictor        model.Predictor
-	ConflictAnalyzer conflict.Analyzer
-	EpochInterval    time.Duration
-	MaxWorkers       int
-	BuildTypeID      string
-	MergeMethod      github.MergeMethod
-	Logger           *slog.Logger
+	Store              store.Store
+	TeamCity           teamcity.Client
+	GitHub             github.Client
+	Predictor          model.Predictor
+	ConflictAnalyzer   conflict.Analyzer
+	EpochInterval      time.Duration
+	MaxWorkers         int
+	StalenessThreshold time.Duration
+	BuildTypeID        string
+	MergeMethod        github.MergeMethod
+	Logger             *slog.Logger
 }
 
 type PlannerEngine struct {
-	store            store.Store
-	tc               teamcity.Client
-	gh               github.Client
-	predictor        model.Predictor
-	conflictAnalyzer conflict.Analyzer
-	specGraph        *speculation.SpeculationGraph
-	conflictGraph    *conflict.ConflictGraph
-	epochInterval    time.Duration
-	maxWorkers       int
-	buildTypeID      string
-	mergeMethod      github.MergeMethod
-	logger           *slog.Logger
+	store              store.Store
+	tc                 teamcity.Client
+	gh                 github.Client
+	predictor          model.Predictor
+	conflictAnalyzer   conflict.Analyzer
+	specGraph          *speculation.SpeculationGraph
+	conflictGraph      *conflict.ConflictGraph
+	epochInterval      time.Duration
+	maxWorkers         int
+	stalenessThreshold time.Duration
+	buildTypeID        string
+	mergeMethod        github.MergeMethod
+	logger             *slog.Logger
 }
 
 func NewPlannerEngine(cfg PlannerConfig) *PlannerEngine {
 	interval := cfg.EpochInterval
 	if interval == 0 {
 		interval = 30 * time.Second
+	}
+
+	staleness := cfg.StalenessThreshold
+	if staleness == 0 {
+		staleness = 36 * time.Hour
 	}
 
 	logger := cfg.Logger
@@ -58,18 +65,19 @@ func NewPlannerEngine(cfg PlannerConfig) *PlannerEngine {
 	sg := speculation.NewGraph(cg, cfg.Predictor)
 
 	return &PlannerEngine{
-		store:            cfg.Store,
-		tc:               cfg.TeamCity,
-		gh:               cfg.GitHub,
-		predictor:        cfg.Predictor,
-		conflictAnalyzer: cfg.ConflictAnalyzer,
-		specGraph:        sg,
-		conflictGraph:    cg,
-		epochInterval:    interval,
-		maxWorkers:       cfg.MaxWorkers,
-		buildTypeID:      cfg.BuildTypeID,
-		mergeMethod:      cfg.MergeMethod,
-		logger:           logger,
+		store:              cfg.Store,
+		tc:                 cfg.TeamCity,
+		gh:                 cfg.GitHub,
+		predictor:          cfg.Predictor,
+		conflictAnalyzer:   cfg.ConflictAnalyzer,
+		specGraph:          sg,
+		conflictGraph:      cg,
+		epochInterval:      interval,
+		maxWorkers:         cfg.MaxWorkers,
+		stalenessThreshold: staleness,
+		buildTypeID:        cfg.BuildTypeID,
+		mergeMethod:        cfg.MergeMethod,
+		logger:             logger,
 	}
 }
 
@@ -107,6 +115,11 @@ func (e *PlannerEngine) runEpoch(ctx context.Context) error {
 
 	if len(pendingChanges) == 0 {
 		e.logger.Debug("no pending changes")
+		return nil
+	}
+
+	pendingChanges = e.evictStaleChanges(ctx, pendingChanges)
+	if len(pendingChanges) == 0 {
 		return nil
 	}
 
@@ -261,6 +274,23 @@ func (e *PlannerEngine) triggerBuild(ctx context.Context, spec *speculation.Buil
 	change, err := e.store.GetChange(ctx, primaryChangeID)
 	if err != nil {
 		return fmt.Errorf("loading change %s: %w", primaryChangeID, err)
+	}
+
+	if err := e.rebaseChange(ctx, change); err != nil {
+		e.logger.Warn("rebase failed, rejecting change",
+			"change_id", change.ID,
+			"pr_number", change.PRNumber,
+			"error", err,
+		)
+		_ = e.store.UpdateChangeStatus(ctx, change.ID, store.StatusRejected, fmt.Sprintf("rebase failed: %s", err.Error()))
+		_ = e.gh.PostComment(ctx, change.RepoOwner, change.RepoName, change.PRNumber,
+			fmt.Sprintf("SubmitQueue: cannot rebase onto %s — likely has merge conflicts. Please resolve and resubmit.", change.BaseBranch))
+		_ = e.gh.SetCommitStatus(ctx, change.RepoOwner, change.RepoName, change.HeadSHA, github.CommitStatus{
+			State:       github.StatusFailure,
+			Context:     "submitqueue",
+			Description: "rebase failed: merge conflicts",
+		})
+		return fmt.Errorf("rebase failed for change %s: %w", change.ID, err)
 	}
 
 	branchName := fmt.Sprintf("refs/pull/%d/head", change.PRNumber)
@@ -418,6 +448,65 @@ func (e *PlannerEngine) findPredecessorsInConflictGroup(changeID string, pending
 			}
 		}
 	}
+
+	return nil
+}
+
+func (e *PlannerEngine) evictStaleChanges(ctx context.Context, changes []*store.ChangeRecord) []*store.ChangeRecord {
+	now := time.Now()
+	var remaining []*store.ChangeRecord
+
+	for _, change := range changes {
+		age := now.Sub(change.SubmittedAt)
+		if age <= e.stalenessThreshold {
+			remaining = append(remaining, change)
+			continue
+		}
+
+		e.logger.Info("evicting stale change",
+			"change_id", change.ID,
+			"pr_number", change.PRNumber,
+			"age", age,
+			"threshold", e.stalenessThreshold,
+		)
+
+		_ = e.store.UpdateChangeStatus(ctx, change.ID, store.StatusRejected, fmt.Sprintf("stale: in queue for %s (threshold: %s)", age.Truncate(time.Minute), e.stalenessThreshold))
+		_ = e.gh.PostComment(ctx, change.RepoOwner, change.RepoName, change.PRNumber,
+			fmt.Sprintf("SubmitQueue: change evicted — in queue for %s which exceeds the staleness threshold of %s. Please rebase and resubmit.",
+				age.Truncate(time.Minute), e.stalenessThreshold))
+		_ = e.gh.SetCommitStatus(ctx, change.RepoOwner, change.RepoName, change.HeadSHA, github.CommitStatus{
+			State:       github.StatusFailure,
+			Context:     "submitqueue",
+			Description: "evicted: exceeded staleness threshold",
+		})
+	}
+
+	return remaining
+}
+
+func (e *PlannerEngine) rebaseChange(ctx context.Context, change *store.ChangeRecord) error {
+	err := e.gh.UpdateBranch(ctx, change.RepoOwner, change.RepoName, change.PRNumber)
+	if err != nil {
+		return fmt.Errorf("rebase PR #%d: %w", change.PRNumber, err)
+	}
+
+	now := time.Now()
+	_ = e.store.UpdateChangeRebasedAt(ctx, change.ID, now)
+
+	pr, err := e.gh.GetPR(ctx, change.RepoOwner, change.RepoName, change.PRNumber)
+	if err != nil {
+		return fmt.Errorf("fetching updated PR #%d after rebase: %w", change.PRNumber, err)
+	}
+
+	_ = e.store.UpdateChangeHeadSHA(ctx, change.ID, pr.HeadSHA)
+	change.HeadSHA = pr.HeadSHA
+	change.LastRebasedAt = &now
+
+	e.logger.Info("rebased change onto base branch",
+		"change_id", change.ID,
+		"pr_number", change.PRNumber,
+		"new_head_sha", pr.HeadSHA,
+	)
 
 	return nil
 }

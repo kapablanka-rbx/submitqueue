@@ -37,6 +37,7 @@ type ChangeRecord struct {
 	AffectedFiles   []string
 	AffectedTargets []string
 	SubmittedAt     time.Time
+	LastRebasedAt   *time.Time
 	Priority        int
 	PSuccess        float64
 	Features        map[string]float64
@@ -82,6 +83,8 @@ type Store interface {
 	GetChange(ctx context.Context, id string) (*ChangeRecord, error)
 	ListPendingChanges(ctx context.Context) ([]*ChangeRecord, error)
 	UpdateChangeStatus(ctx context.Context, id string, status ChangeStatus, reason string) error
+	UpdateChangeRebasedAt(ctx context.Context, id string, rebasedAt time.Time) error
+	UpdateChangeHeadSHA(ctx context.Context, id string, sha string) error
 
 	UpsertBuild(ctx context.Context, rec *BuildRecord) error
 	GetBuild(ctx context.Context, specID string) (*BuildRecord, error)
